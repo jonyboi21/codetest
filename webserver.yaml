@@ -1,0 +1,82 @@
+---
+# webserver.yml
+- name: Configure Nginx Web Server
+  hosts: webservers
+  become: yes
+  vars:
+    http_port: 8080
+    server_name: "{{ inventory_hostname }}"
+    doc_root: /var/www/mysite
+
+  tasks:
+    - name: Update apt cache
+      apt:
+        update_cache: yes
+        cache_valid_time: 3600
+
+    - name: Install Nginx
+      apt:
+        name: nginx
+        state: present  # FIX: apt uses 'present' (not 'installed'); 'installed' will fail on Debian/Ubuntu.
+
+    - name: Create webadmin user
+      user:
+        name: webadmin
+        groups: www-data
+        append: yes
+        shell: /bin/bash
+        create_home: true
+        password: "{{ 'changeme123' | password_hash('sha512') }}" # FIX: Jinja2 expression must be quoted or YAML parse fails.
+
+    - name: Create document root
+      file:
+        path: "{{ doc_root }}"
+        state: directory
+        owner: www-data
+        group: www-data
+        mode: "0755"
+
+    - name: Remove default site
+      file:
+        path: /etc/nginx/sites-enabled/default
+        state: absent
+      notify: Restart nginx
+
+    - name: Deploy Nginx site config
+      template:
+        src: templates/mysite.conf.j2
+        dest: /etc/nginx/sites-available/mysite.conf
+        owner: root
+        group: root
+        mode: "0644"
+        validate: "nginx -t -c %s" # Bonus: validate config before applying
+      notify: Restart nginx
+
+    - name: Enable site config
+      file:
+        src: /etc/nginx/sites-available/mysite.conf
+        dest: /etc/nginx/sites-enabled/mysite.conf
+        state: link
+        force: yes # FIX: ensure idempotency if link/file already exists from a prior run.
+      notify: Restart nginx
+
+    - name: Deploy custom index.html
+      template:
+        src: templates/index.html.j2
+        dest: "{{ doc_root }}/index.html"
+        owner: www-data
+        group: www-data
+        mode: "0644" # FIX: ensure predictable permissions (avoid restrictive umask surprises).
+      notify: Restart nginx
+
+    - name: Ensure Nginx is started and enabled
+      service:
+        name: nginx
+        state: started
+        enabled: yes
+
+  handlers:
+    - name: Restart nginx # FIX: handler name must exactly match notify; handlers are case-sensitive.
+      service:
+        name: nginx
+        state: restarted

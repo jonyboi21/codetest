@@ -1,0 +1,120 @@
+# .github/workflows/ci.yml
+name: Python CI Pipeline
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request: # FIX: 'pull_request' must be a mapping key with ':' or the YAML won't parse.
+    branches: [main]
+
+# Bonus: cancel in-progress runs for the same branch
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest # FIX: runner label must be 'ubuntu-latest' (not 'ubuntu-latests').
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11" # FIX: quote to avoid YAML numeric parsing issues (treat as string).
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install flake8
+          pip install -r requirements.txt
+
+      - name: Run linter
+        run: flake8 src/ --max-line-length=120
+
+  test:
+    runs-on: ubuntu-latest
+    needs: lint
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest
+          pip install -r requirements.txt
+
+      - name: Run tests
+        run: pytest tests/ -v
+        env:
+          APP_ENV: testing
+          DATABASE_URL: sqlite:///test.db
+
+      # Bonus: job summary
+      - name: Test summary
+        if: always()
+        run: |
+          {
+            echo "## Test Job"
+            echo ""
+            echo "- Status: **${{ job.status }}**"
+            echo "- Ref: \`${{ github.ref_name }}\`"
+            echo "- SHA: \`${{ github.sha }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    runs-on: ubuntu-latest
+    needs: [lint, test] # FIX: build should wait for tests too; otherwise it can build even if tests fail.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' # Bonus: only build on pushes to main
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install build
+          pip install -r requirements.txt
+
+      - name: Build package
+        run: python -m build
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-package
+          path: dist/
+          retention-days: 30 # FIX: correct input name is 'retention-days' (not retention_days).
+          if-no-files-found: error
+
+      - name: Print summary
+        shell: bash # FIX: explicitly use bash so $GITHUB_* env var expansion works as expected in the run block.
+        run: |
+          echo "Build completed successfully!"
+          echo "Artifacts:"
+          ls -la dist/
+          echo "Git SHA: $GITHUB_SHA"
+          echo "Branch: $GITHUB_REF_NAME"
+
+      # Bonus: job summary
+      - name: Build summary
+        if: always()
+        run: |
+          {
+            echo "## Build Job"
+            echo ""
+            echo "- Status: **${{ job.status }}**"
+            echo "- Artifact: \`python-package\`"
+          } >> "$GITHUB_STEP_SUMMARY"
